@@ -1,0 +1,409 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String   @id @default(uuid())
+  firstName     String
+  lastName      String
+  email         String   @unique
+  phone         String   @unique
+  password      String
+
+  profileImage  String?
+
+  role          UserRole @default(USER)
+  status        UserStatus @default(ACTIVE)
+  isVerified    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  termsAccepted Boolean  @default(false)
+  rememberMe    Boolean  @default(true)
+  lastLoginAt   DateTime?
+  middleName    String?
+  /// Full BVN used only for VTUGate virtual-account KYC. Never log this field.
+  bvn           String?
+
+  otps            Otp[]
+  transactions    Transaction[]
+  supportTickets  SupportTicket[]
+  wallet          Wallet?
+  adminInvitationsSent AdminInvitation[] @relation("AdminInvitationsSent")
+  biometricCredentials BiometricCredential[]
+}
+
+/// A device's biometric public key, used for passwordless sign-in from the mobile app.
+/// The private key never leaves the device (Android Keystore / iOS Secure Enclave).
+model BiometricCredential {
+  id             String    @id @default(uuid())
+  userId         String
+  /// Stable device id from the app (react-native-device-info getUniqueId).
+  deviceId       String
+  /// Base64 X.509 SubjectPublicKeyInfo DER.
+  publicKey      String
+  /// "ec256" (ECDSA P-256) or "rsa2048".
+  keyType        String    @default("ec256")
+  biometryType   String?
+  deviceName     String?
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  lastUsedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challenges BiometricChallenge[]
+
+  @@unique([userId, deviceId])
+}
+
+/// One-time nonce the device must sign to log in. Short-lived and single-use.
+model BiometricChallenge {
+  id           String    @id @default(uuid())
+  credentialId String
+  challenge    String    @unique
+  expiresAt    DateTime
+  usedAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  credential BiometricCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+
+  @@index([credentialId])
+}
+
+model Otp {
+  id        String   @id @default(uuid())
+  code      String
+  phone     String?
+  expiresAt DateTime
+  verified  Boolean  @default(false)
+  userId    String?
+  createdAt DateTime @default(now())
+  used      Boolean  @default(false)
+  type      OtpType  @default(REGISTER)
+  email     String?
+  user      User?    @relation(fields: [userId], references: [id])
+}
+
+model Transaction {
+  id            String        @id @default(uuid())
+  userId        String
+  type          ServiceType
+  provider      String
+  phone         String
+  amount        Float
+  planId        String?
+  reference     String        @unique
+  status        TxStatus      @default(INITIATED)
+  paymentStatus PaymentStatus @default(PENDING)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  paystackId    String?
+  meterNumber   String?
+  smartcard     String?
+  serviceId     String?
+  quantity      Int?
+  units         String?
+  token         String?
+  /// Meter / service address from validate or provider purchase response.
+  serviceAddress String?
+  /// Customer name on the meter (from DISCO / VTUGate).
+  meterCustomerName String?
+  /// electricity purchase applied to prepaid units vs outstanding debt.
+  paymentUsedFor String?
+  debtBefore     Float?
+  debtRemaining  Float?
+  /// Shared payment/batch id for bulk airtime (Flutterwave tx_ref).
+  batchReference String?
+  failureReason String?
+  /// Amount sent to VTUGate/TopupBox. Null until the purchase is finalized,
+  /// except data/cable/education on VTUGate: set at checkout to the provider
+  /// base price (VTUGate `amount`) so fulfillment never re-derives it.
+  providerAmount Float?
+  /// Markup percent applied when this purchase was priced. Snapshot, not the live config.
+  markupPercent  Float?
+  /// customer amount (`amount`) minus net provider debit. Null unless the purchase succeeded.
+  /// Cleared when the transaction is failed, cancelled, or refunded.
+  /// Does not include VTUGATE commission; that is `providerCommission`.
+  profitAmount   Float?
+  /// VTUGATE catalog face value (from checkout or the buy response). Not the markup base.
+  /// With 0% markup, data/cable/education charge the customer this value.
+  faceValue      Float?
+  /// Commission VTUGATE actually credited (`commission_amount`). Not CrediNet markup.
+  /// Null until a response reports it. Cleared on failure and refund.
+  providerCommission Float?
+  /// When the purchase first succeeded. Period profit uses this, then `createdAt`.
+  completedAt    DateTime?
+  /// VTUGate transaction id from the buy or status response.
+  providerTransactionId String?
+  /// First provider status text. Not shown as the customer-facing result.
+  providerInitialStatus String?
+  /// Latest provider status text.
+  providerFinalStatus   String?
+  /// When CrediNet last asked VTUGate for the final status.
+  providerCheckedAt     DateTime?
+  /// True only for purchases still waiting on a final VTUGate status.
+  awaitingProviderFinal Boolean   @default(false)
+  user          User          @relation(fields: [userId], references: [id])
+
+  @@index([batchReference])
+  @@index([status, completedAt])
+  @@index([type, status, completedAt])
+  @@index([status, type, provider])
+  @@index([awaitingProviderFinal, createdAt])
+}
+
+model SupportTicket {
+  id        String       @id @default(uuid())
+  userId    String
+  subject   String
+  body      String
+  status    TicketStatus @default(OPEN)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ServiceConfig {
+  id           String      @id @default(uuid())
+  serviceType  ServiceType @unique
+  isActive     Boolean     @default(true)
+  displayLabel String?
+  updatedAt    DateTime    @updatedAt
+}
+
+/// Super-admin markup per service type + provider.
+model PricingMarkup {
+  id            String      @id @default(uuid())
+  serviceType   ServiceType
+  provider      String
+  markupPercent Decimal
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([serviceType, provider])
+}
+
+/// Singleton row controlling which VTU API backs utility purchases.
+model ProviderSetting {
+  id             String              @id @default("default")
+  activeProvider UtilityProviderType @default(TOPUPBOX)
+  updatedAt      DateTime            @updatedAt
+}
+
+enum UserRole {
+  USER
+  ADMIN
+  CREDINET_ADMIN
+  EXEC_ADMIN
+  SUPER_ADMIN
+}
+
+enum AdminInvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+/// Super-admin invitation for CrediNet Admin or Executive Admin.
+/// The raw token is emailed once; only tokenHash is stored.
+model AdminInvitation {
+  id          String                @id @default(uuid())
+  name        String
+  email       String
+  role        UserRole
+  tokenHash   String                @unique
+  invitedById String
+  expiresAt   DateTime
+  status      AdminInvitationStatus @default(PENDING)
+  acceptedAt  DateTime?
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  invitedBy User @relation("AdminInvitationsSent", fields: [invitedById], references: [id], onDelete: Restrict)
+
+  @@index([email, status])
+  @@index([invitedById])
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  RESTRICTED
+}
+
+enum OtpType {
+  REGISTER
+  RESET
+}
+
+enum ServiceType {
+  AIRTIME
+  DATA
+  ELECTRICITY
+  CABLE
+  EDUCATION
+}
+
+enum TxStatus {
+  INITIATED
+  PENDING_PAYMENT
+  PAID
+  PROCESSING
+  SUCCESS
+  FAILED
+  PENDING
+  RETRY
+  REFUNDED
+  REFUND_PENDING
+  EXPIRED
+  CANCELLED
+}
+
+
+enum PaymentStatus {
+  PENDING
+  PAID
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum UtilityProviderType {
+  TOPUPBOX
+  VTUGATE
+}
+
+model Wallet {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  /// Spendable CrediNet balance (source of truth).
+  balance     Decimal  @default(0) @db.Decimal(18, 2)
+  /// VTUGate customer external_ref. New wallets use "<env prefix><userId>".
+  externalRef String   @unique
+  kycComplete Boolean  @default(false)
+  /// Virtual accounts from PaymentPoint / Payvessel.
+  accounts    Json     @default("[]")
+  /// How this database came to own `externalRef`. Only ISSUED and VERIFIED
+  /// refs can receive automatic funding credits.
+  externalRefOrigin   FundingRefOrigin @default(ISSUED)
+  /// When `externalRef` was linked to this wallet. Deposits dated earlier are
+  /// never auto-credited.
+  externalRefLinkedAt DateTime         @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user   User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ledger WalletLedger[]
+}
+
+model WalletLedger {
+  id              String           @id @default(uuid())
+  walletId        String
+  userId          String
+  type            WalletLedgerType
+  amount          Decimal          @db.Decimal(18, 2)
+  balanceAfter    Decimal          @db.Decimal(18, 2)
+  vtugateEventRef String?          @unique
+  transactionId   String?
+  /// For DEBIT_FUND_REVERSAL: the CREDIT_FUND row it reverses. Unique so a
+  /// funding credit can be reversed once.
+  reversesLedgerId String?         @unique
+  note            String?
+  createdAt       DateTime         @default(now())
+
+  wallet Wallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+enum WalletLedgerType {
+  CREDIT_FUND
+  DEBIT_PURCHASE
+  CREDIT_REFUND
+  ADJUST
+  DEBIT_FUND_REVERSAL
+}
+
+enum FundingRefOrigin {
+  /// This environment created the VTUGate customer for this wallet.
+  ISSUED
+  /// Linked from an existing VTUGate customer (BVN map / customer list).
+  /// Ownership is unproven, so deposits are quarantined.
+  RECOVERED
+  /// An admin confirmed this environment alone owns the customer.
+  VERIFIED
+}
+
+enum PaymentEnvironment {
+  DEVELOPMENT
+  PRODUCTION
+  /// Rows backfilled from WalletLedger before environments were tracked.
+  LEGACY
+}
+
+enum FundingEventStatus {
+  CREDITED
+  QUARANTINED
+  FOREIGN
+  REJECTED
+  REVERSED
+}
+
+enum FundingEventSource {
+  WEBHOOK
+  RECONCILE
+  LEDGER_BACKFILL
+}
+
+/// Permanent record of every provider funding reference this database has
+/// seen. No foreign keys: rows survive wallet and user deletion, so a
+/// reference can never be credited twice.
+model FundingEvent {
+  id               String             @id @default(uuid())
+  provider         String
+  providerRef      String
+  environment      PaymentEnvironment
+  status           FundingEventStatus
+  source           FundingEventSource
+  reason           String?
+  externalRef      String?
+  amount           Decimal            @db.Decimal(18, 2)
+  receivingAccount String?
+  providerDate     DateTime?
+  walletId         String?
+  userId           String?
+  ledgerId         String?            @unique
+  reversalLedgerId String?            @unique
+  merchantEmail    String?
+  /// Redacted provider payload (no BVN, phone, email, names, secrets).
+  payload          Json?
+  resolvedBy       String?
+  resolvedAt       DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@unique([provider, providerRef])
+  @@index([status, createdAt])
+  @@index([externalRef])
+  @@index([userId])
+}
+
+/// Survives CrediNet user delete so the same BVN can be re-linked to its VTUGate
+/// virtual accounts. Re-linking never re-credits old deposits (see FundingEvent).
+model VtugateCustomerMap {
+  bvnHash     String   @id
+  externalRef String
+  accounts    Json     @default("[]")
+  updatedAt   DateTime @updatedAt
+}

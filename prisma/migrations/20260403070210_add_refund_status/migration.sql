@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "TxStatus" ADD VALUE 'REFUND_PENDING';
