@@ -63,9 +63,9 @@ jobs:
       - name: Debug AWS Configuration
         shell: bash
         env:
-          AWS_REGION: ${{ vars.AWS_REGION }}
-          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+          EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
         run: |
           set -euo pipefail
 
@@ -74,25 +74,25 @@ jobs:
           echo "EC2_INSTANCE_ID configured: $([[ -n "$EC2_INSTANCE_ID" ]] && echo true || echo false)"
 
           if [ -z "$AWS_REGION" ]; then
-            echo "::error::AWS_REGION repository variable is missing."
+            echo "::error::AWS_REGION repository secret is missing."
             exit 1
           fi
 
           if [ -z "$AWS_ROLE_ARN" ]; then
-            echo "::error::AWS_ROLE_ARN repository variable is missing."
+            echo "::error::AWS_ROLE_ARN repository secret is missing."
             exit 1
           fi
 
           if [ -z "$EC2_INSTANCE_ID" ]; then
-            echo "::error::EC2_INSTANCE_ID repository variable is missing."
+            echo "::error::EC2_INSTANCE_ID repository secret is missing."
             exit 1
           fi
 
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
 
       - name: Verify AWS Identity
         run: |
@@ -101,7 +101,7 @@ jobs:
       - name: Deploy Backend through AWS SSM
         shell: bash
         env:
-          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
         run: |
           set -euo pipefail
 
